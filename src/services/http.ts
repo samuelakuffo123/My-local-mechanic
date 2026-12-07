@@ -7,6 +7,7 @@ import { ApiError } from "./mockApi";
 
 const TOKEN_KEY = "mechnow-api:token";
 const BASE_URL = (import.meta.env.VITE_API_URL ?? "/api").replace(/\/$/, "");
+const REQUEST_TIMEOUT_MS = 15_000;
 
 export function getToken(): string | null {
   try {
@@ -84,39 +85,58 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     if (token) requestHeaders.Authorization = `Bearer ${token}`;
   }
 
-  let response: Response;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const abortRequest = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abortRequest();
+  else signal?.addEventListener("abort", abortRequest, { once: true });
+
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
-      method,
-      headers: requestHeaders,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
-  } catch (error) {
-    if ((error as Error)?.name === "AbortError") throw error;
-    throw new ApiError("You're offline. Check your connection and try again.", 0);
+    let response: Response;
+    try {
+      response = await fetch(`${BASE_URL}${path}`, {
+        method,
+        headers: requestHeaders,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (timedOut) throw new ApiError("The server took too long to respond. Check your connection and try again.", 0, "timeout");
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      throw new ApiError("You're offline. Check your connection and try again.", 0);
+    }
+
+    if (response.status === 204) return undefined as T;
+
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (timedOut) throw new ApiError("The server took too long to respond. Check your connection and try again.", 0, "timeout");
+      throw new ApiError(fallbackMessage(response.status, path, null), response.status);
+    }
+    const payload = text ? safeJson(text) : null;
+
+    if (!response.ok) {
+      const errorPayload = readErrorPayload(payload);
+      const serverMessage = cleanServerMessage(errorPayload?.message);
+      const code = typeof errorPayload?.code === "string" ? errorPayload.code : undefined;
+      const requestId = typeof errorPayload?.requestId === "string" ? errorPayload.requestId : undefined;
+      if (response.status >= 500 && requestId) console.error(`[api] ${response.status} ${path} reference=${requestId}`);
+      throw new ApiError(fallbackMessage(response.status, path, serverMessage), response.status, code, requestId, errorPayload?.details);
+    }
+
+    return payload as T;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortRequest);
   }
-
-  if (response.status === 204) return undefined as T;
-
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new ApiError(fallbackMessage(response.status, path, null), response.status);
-  }
-  const payload = text ? safeJson(text) : null;
-
-  if (!response.ok) {
-    const errorPayload = readErrorPayload(payload);
-    const serverMessage = cleanServerMessage(errorPayload?.message);
-    const code = typeof errorPayload?.code === "string" ? errorPayload.code : undefined;
-    const requestId = typeof errorPayload?.requestId === "string" ? errorPayload.requestId : undefined;
-    if (response.status >= 500 && requestId) console.error(`[api] ${response.status} ${path} reference=${requestId}`);
-    throw new ApiError(fallbackMessage(response.status, path, serverMessage), response.status, code, requestId, errorPayload?.details);
-  }
-
-  return payload as T;
 }
 
 function safeJson(text: string): unknown {

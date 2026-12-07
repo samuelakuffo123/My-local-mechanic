@@ -9,6 +9,7 @@ import { ApiError } from "./mockApi";
 export type ApiMode = "server" | "local" | "auto";
 
 export function apiMode(): ApiMode {
+  if (import.meta.env.PROD) return "server";
   const value = import.meta.env.VITE_API_MODE;
   return value === "server" || value === "local" || value === "auto" ? value : "auto";
 }

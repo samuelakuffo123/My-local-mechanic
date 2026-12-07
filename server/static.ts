@@ -28,6 +28,22 @@ const MIME_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "script-src 'self' https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://api.mapbox.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https://api.mapbox.com https://*.mapbox.com",
+  "connect-src 'self' https://api.mapbox.com https://*.mapbox.com https://events.mapbox.com https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com",
+  "frame-src https://accounts.google.com",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+].join("; ");
+
 function fileStats(path: string) {
   try {
     const stats = statSync(path);
@@ -96,7 +112,9 @@ export function createStaticHandler(distDirectory: string): StaticHandler | null
     res.setHeader("Content-Type", MIME_TYPES[extension] ?? "application/octet-stream");
     res.setHeader("Content-Length", String(stats.size));
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
     res.setHeader("Permissions-Policy", "geolocation=(self), camera=(), microphone=()");
     if (process.env.NODE_ENV === "production") {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");

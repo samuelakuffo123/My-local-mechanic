@@ -1,7 +1,6 @@
-import mapboxgl from "mapbox-gl";
-import "mapbox-gl/dist/mapbox-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../state/store";
+import type { GeoJSONSource, Map as MapboxMap, Marker } from "mapbox-gl";
 
 export type MapKind = "user" | "provider" | "destination" | "mechanic" | "tow" | "shop";
 
@@ -38,6 +37,7 @@ interface LiveMapProps {
 const DEFAULT_CENTER: [number, number] = [-0.187, 5.6037]; // Accra
 const TOKEN = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined;
 const EMPTY_MARKERS: MapMarker[] = [];
+type MapboxModule = typeof import("mapbox-gl");
 
 const MARKER_ICONS: Record<MapMarker["kind"], string> = {
   mechanic:
@@ -76,7 +76,7 @@ function discoveryMarkerEl(marker: MapMarker, interactive: boolean) {
   return el;
 }
 
-function addRouteLayers(map: mapboxgl.Map, route: Array<[number, number]> | null | undefined) {
+function addRouteLayers(map: MapboxMap, route: Array<[number, number]> | null | undefined) {
   if (!map.getSource("route-line")) {
     map.addSource("route-line", {
       type: "geojson",
@@ -95,7 +95,7 @@ function addRouteLayers(map: mapboxgl.Map, route: Array<[number, number]> | null
       paint: { "line-color": "#5865f2", "line-width": 4, "line-opacity": 0.95 },
     });
   }
-  const source = map.getSource("route-line") as mapboxgl.GeoJSONSource | undefined;
+  const source = map.getSource("route-line") as GeoJSONSource | undefined;
   source?.setData({
     type: "Feature",
     properties: {},
@@ -118,11 +118,13 @@ export function LiveMap({
 }: LiveMapProps) {
   const theme = useAppStore((state) => state.theme);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const markersRef = useRef<{ user?: mapboxgl.Marker; provider?: mapboxgl.Marker; destination?: mapboxgl.Marker }>({});
-  const pinsRef = useRef<Map<string, { marker: mapboxgl.Marker; el: HTMLButtonElement }>>(new Map());
+  const mapboxRef = useRef<MapboxModule | null>(null);
+  const mapRef = useRef<MapboxMap | null>(null);
+  const markersRef = useRef<{ user?: Marker; provider?: Marker; destination?: Marker }>({});
+  const pinsRef = useRef<Map<string, { marker: Marker; el: HTMLButtonElement }>>(new Map());
   const fittedRef = useRef(false);
   const [mapReady, setMapReady] = useState(false);
+  const [mapError, setMapError] = useState(false);
   const routeRef = useRef(route);
   const selectRef = useRef(onMarkerSelect);
   const themeRef = useRef(theme);
@@ -152,38 +154,47 @@ export function LiveMap({
     let resizeObserver: ResizeObserver | null = null;
     const container = containerRef.current;
 
-    const create = () => {
-      if (cancelled || mapRef.current) return;
-      const box = container.getBoundingClientRect();
-      if (box.width < 2 || box.height < 2) {
-        frame = requestAnimationFrame(create);
-        return;
+    const create = async () => {
+      try {
+        const [module] = await Promise.all([import("mapbox-gl"), import("mapbox-gl/dist/mapbox-gl.css")]);
+        if (cancelled || mapRef.current) return;
+        mapboxRef.current = module;
+        const mapboxgl = module.default;
+        const createMap = () => {
+          if (cancelled || mapRef.current) return;
+          const box = container.getBoundingClientRect();
+          if (box.width < 2 || box.height < 2) {
+            frame = requestAnimationFrame(createMap);
+            return;
+          }
+          mapboxgl.accessToken = TOKEN;
+          const initial = user ?? provider ?? destination ?? markers[0];
+          const map = new mapboxgl.Map({
+            container,
+            style: `mapbox://styles/mapbox/${theme === "dark" ? "dark" : "light"}-v11`,
+            center: initial ? [initial.lng, initial.lat] : DEFAULT_CENTER,
+            zoom: initial ? 14 : 12,
+            attributionControl: false,
+            interactive,
+          });
+          map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
+          const ensureRoute = () => addRouteLayers(map, routeRef.current);
+          map.on("load", ensureRoute);
+          map.on("style.load", ensureRoute);
+          mapRef.current = map;
+          if (typeof ResizeObserver !== "undefined") {
+            resizeObserver = new ResizeObserver(() => map.resize());
+            resizeObserver.observe(container);
+          }
+          setMapReady(true);
+        };
+        frame = requestAnimationFrame(createMap);
+      } catch {
+        if (!cancelled) setMapError(true);
       }
-      mapboxgl.accessToken = TOKEN;
-      const initial = user ?? provider ?? destination ?? markers[0];
-      const map = new mapboxgl.Map({
-        container,
-        style: `mapbox://styles/mapbox/${theme === "dark" ? "dark" : "light"}-v11`,
-        center: initial ? [initial.lng, initial.lat] : DEFAULT_CENTER,
-        zoom: initial ? 14 : 12,
-        attributionControl: false,
-        interactive,
-      });
-      map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), "top-right");
-      const ensureRoute = () => addRouteLayers(map, routeRef.current);
-      map.on("load", ensureRoute);
-      map.on("style.load", ensureRoute);
-      mapRef.current = map;
-      // Sidebars, sheets and orientation changes resize the container without
-      // resizing the window, so keep Mapbox's viewport in step.
-      if (typeof ResizeObserver !== "undefined") {
-        resizeObserver = new ResizeObserver(() => map.resize());
-        resizeObserver.observe(container);
-      }
-      setMapReady(true);
     };
 
-    frame = requestAnimationFrame(create);
+    void create();
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
@@ -204,7 +215,8 @@ export function LiveMap({
   // still loading (which can reject if the map is torn down mid-flight).
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    const mapboxgl = mapboxRef.current?.default;
+    if (!map || !mapboxgl) return;
     if (themeRef.current === theme) return;
     themeRef.current = theme;
     const style = `mapbox://styles/mapbox/${theme === "dark" ? "dark" : "light"}-v11`;
@@ -217,7 +229,8 @@ export function LiveMap({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    const mapboxgl = mapboxRef.current?.default;
+    if (!map || !mapboxgl) return;
     (["user", "provider", "destination"] as const).forEach((key) => {
       const found = points.find((item) => item.key === key)?.point;
       const existing = markersRef.current[key];
@@ -256,7 +269,8 @@ export function LiveMap({
   // Sync discovery pins (mechanics, tow operators and shops).
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    const mapboxgl = mapboxRef.current?.default;
+    if (!map || !mapboxgl) return;
     const seen = new Set<string>();
     markers.forEach((marker) => {
       seen.add(marker.id);
@@ -301,12 +315,12 @@ export function LiveMap({
     addRouteLayers(map, route);
   }, [mapReady, route]);
 
-  if (!TOKEN) {
+  if (!TOKEN || mapError) {
     return (
       <div className={`live-map live-map--empty ${className}`} style={{ height }}>
         <div className="live-map__fallback">
           <strong>Map unavailable</strong>
-          <small>Live maps aren't available right now. You can still view location details.</small>
+          <small>{mapError ? "The map couldn't be loaded. You can still view location details." : "Live maps aren't available right now. You can still view location details."}</small>
         </div>
       </div>
     );

@@ -936,7 +936,6 @@ function SafetyActions({ onCancel }: { onCancel: () => void }) {
 }
 
 function TrackingScreen({
-  onArrived,
   onScenario,
   request,
   userLocation,
@@ -945,7 +944,6 @@ function TrackingScreen({
   error,
   onRefresh,
 }: {
-  onArrived: () => void;
   onScenario: (value: Scenario) => void;
   request: ServiceRequest | null;
   userLocation: GeoPoint | null;
@@ -968,10 +966,23 @@ function TrackingScreen({
     cancelled: "Cancelled",
   };
   const steps = ["accepted", "enRoute", "arrived"];
-  const currentIndex = Math.max(0, steps.indexOf(status));
-  const title = status === "requested" ? "Finding your provider" : status === "accepted" ? "Provider confirmed" : status === "arrived" ? "Provider has arrived" : "Help is on the way";
+  const currentIndex = steps.indexOf(status);
+  const hasLivePosition = providerLocation !== null;
+  const title = status === "requested"
+    ? "Finding your provider"
+    : status === "accepted"
+      ? "Provider confirmed"
+      : status === "enRoute"
+        ? "Help is on the way"
+        : status === "arrived"
+          ? "Provider has arrived"
+          : status === "completed"
+            ? "Service completed"
+            : status === "cancelled"
+              ? "Request cancelled"
+              : "Service in progress";
   const locationLabel = request?.location.label || userLocation?.label || "Your current location";
-  const providerName = request?.provider?.businessName || "Assigned provider";
+  const providerName = request?.provider?.businessName || (request?.providerId ? "Assigned provider" : "Matching you now");
 
   return (
     <div className="screen tracking-screen">
@@ -985,7 +996,7 @@ function TrackingScreen({
           followUser
         />
         <div className="tracking-top">
-          <span><span className="live-dot" /> LIVE TRACKING</span>
+          <span><span className={`live-dot${hasLivePosition ? "" : " live-dot--muted"}`} /> {hasLivePosition ? "LIVE POSITION" : status === "requested" ? "FINDING PROVIDER" : "WAITING FOR POSITION"}</span>
         </div>
       </div>
       <main className="tracking-sheet">
@@ -997,7 +1008,7 @@ function TrackingScreen({
             <p>{providerName} · <strong>{request?.ref ?? "Request pending"}</strong></p>
             <small>{locationLabel}</small>
           </div>
-          <div className="eta-number"><strong>{status === "enRoute" ? "LIVE" : status === "arrived" ? "HERE" : "…"}</strong><span>STATUS</span></div>
+          <div className="eta-number"><strong>{hasLivePosition ? "LIVE" : status === "arrived" ? "HERE" : "—"}</strong><span>STATUS</span></div>
         </div>
         {error && <p className="location-status location-status--error">{error}</p>}
         <div className="provider-contact">
@@ -1012,13 +1023,8 @@ function TrackingScreen({
             </div>
           ))}
         </div>
-        <div className="safety-tip"><ShieldCheck size={18} /><span><strong>{isFreshLocation(request?.providerLocation) ? "Provider is sharing live location" : "Live tracking is active"}</strong><small>{isFreshLocation(request?.providerLocation) ? "The map updates as your provider moves toward you." : "Your location updates while this request is in progress."}</small></span></div>
+        <div className="safety-tip"><ShieldCheck size={18} /><span><strong>{hasLivePosition ? "Provider is sharing live location" : status === "requested" ? "We're matching you with a provider" : "Waiting for provider position"}</strong><small>{hasLivePosition ? "The map shows the latest position shared by your provider." : "The map will update when your provider shares a live position."}</small></span></div>
         <SafetyActions onCancel={() => onScenario("cancelled")} />
-        {(status === "arrived" || status === "diagnosing" || status === "awaitingApproval" || status === "repairing") && (
-          <div className="sticky-action" style={{ padding: 0, marginTop: 12 }}>
-            <Button onClick={onArrived}>Continue service</Button>
-          </div>
-        )}
       </main>
     </div>
   );
@@ -1239,7 +1245,6 @@ export default function DriverApp({ initialScreen = "home" }: { initialScreen?: 
   const [liveRequest, setLiveRequest] = useState<ServiceRequest | null>(null);
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [routeCoords, setRouteCoords] = useState<Array<[number, number]> | null>(null);
-  const [providerPoint, setProviderPoint] = useState<{ lat: number; lng: number } | null>(null);
   const geo = useGeolocation({ immediate: false, watch: screen === "tracking" || screen === "need" });
   const theme = useAppStore((state) => state.theme);
   const setTheme = useAppStore((state) => state.setTheme);
@@ -1249,6 +1254,15 @@ export default function DriverApp({ initialScreen = "home" }: { initialScreen?: 
   const transitionRequest = useAppStore((state) => state.transitionEmergency);
   const clearEmergency = useAppStore((state) => state.clearEmergency);
   const backendRequestId = useRef<string | null>(null);
+  const providerLocation = liveRequest?.providerLocation;
+  const providerPoint =
+    liveRequest &&
+    providerLocation &&
+    isFreshLocation(providerLocation) &&
+    liveRequest.status !== "completed" &&
+    liveRequest.status !== "cancelled"
+      ? { lat: providerLocation.lat, lng: providerLocation.lng }
+      : null;
 
   const beginEmergency = () => {
     if (emergencyRequest && ["reviewed", "cancelled"].includes(emergencyRequest.status)) clearEmergency();
@@ -1257,7 +1271,6 @@ export default function DriverApp({ initialScreen = "home" }: { initialScreen?: 
     setLiveRequest(null);
     setTrackingError(null);
     setRouteCoords(null);
-    setProviderPoint(null);
     navigate("/app/emergency/problem");
   };
 
@@ -1420,67 +1433,35 @@ export default function DriverApp({ initialScreen = "home" }: { initialScreen?: 
 
   useEffect(() => {
     const target = requestLocation ?? (liveRequest?.location.lat != null && liveRequest?.location.lng != null ? { lat: liveRequest.location.lat, lng: liveRequest.location.lng } : null);
-    if (!target || screen !== "tracking") {
-      setRouteCoords(null);
-      setProviderPoint(null);
-      return;
-    }
     const status = liveRequest?.status ?? "requested";
-    if (status === "arrived" || status === "diagnosing" || status === "awaitingApproval" || status === "repairing" || status === "awaitingParts" || status === "completed") {
-      setProviderPoint({ lat: target.lat, lng: target.lng });
+    if (!target || !providerPoint || !["accepted", "enRoute"].includes(status) || screen !== "tracking") {
       setRouteCoords(null);
       return;
     }
-    const live = liveRequest?.providerLocation;
-    if (isFreshLocation(live)) {
-      const start = { lat: live!.lat, lng: live!.lng };
-      setProviderPoint(start);
-      let active = true;
-      void getDrivingRoute(start, target).then((route) => {
-        if (!active) return;
-        setRouteCoords(route?.coordinates?.length ? route.coordinates : [[start.lng, start.lat], [target.lng, target.lat]]);
-      });
-      return () => { active = false; };
-    }
-    // Until the provider shares a location, animate a plausible approach so the
-    // customer still sees progress instead of an empty map.
-    const offset = 0.012;
-    const start = { lat: target.lat + offset, lng: target.lng - offset };
     let active = true;
-    void getDrivingRoute(start, target).then((route) => {
+    void getDrivingRoute(providerPoint, target).then((route) => {
       if (!active) return;
-      const fallback: Array<[number, number]> = [[start.lng, start.lat], [target.lng, target.lat]];
-      const coords: Array<[number, number]> = route?.coordinates?.length ? route.coordinates : fallback;
-      setRouteCoords(coords);
-      const idx = Math.min(coords.length - 1, Math.max(0, Math.floor(coords.length * 0.35)));
-      setProviderPoint({ lat: coords[idx][1], lng: coords[idx][0] });
+      setRouteCoords(route?.coordinates?.length ? route.coordinates : null);
+    }).catch((error) => {
+      if (!active) return;
+      setRouteCoords(null);
+      setTrackingError(errorMessage(error, "We couldn't load the provider's route. The live position is still available."));
     });
     return () => { active = false; };
-  }, [liveRequest?.location.lat, liveRequest?.location.lng, liveRequest?.providerLocation?.updatedAt, liveRequest?.status, requestLocation, screen]);
-
-  useEffect(() => {
-    if (screen !== "tracking" || !routeCoords || routeCoords.length < 2) return;
-    const status = liveRequest?.status ?? "requested";
-    if (isFreshLocation(liveRequest?.providerLocation)) return;
-    if (["arrived", "diagnosing", "awaitingApproval", "repairing", "awaitingParts", "completed", "cancelled"].includes(status)) return;
-    let index = Math.min(routeCoords.length - 2, Math.max(0, Math.floor(routeCoords.length * 0.35)));
-    const timer = window.setInterval(() => {
-      index = Math.min(routeCoords.length - 1, index + 1);
-      const point = routeCoords[index];
-      setProviderPoint({ lat: point[1], lng: point[0] });
-      if (index >= routeCoords.length - 1) window.clearInterval(timer);
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [liveRequest?.providerLocation?.updatedAt, liveRequest?.status, routeCoords, screen]);
+  }, [liveRequest?.location.lat, liveRequest?.location.lng, liveRequest?.providerLocation?.updatedAt, liveRequest?.status, providerPoint?.lat, providerPoint?.lng, requestLocation, screen]);
 
   const cancelActiveRequest = async () => {
     const id = backendRequestId.current;
+    if (!id) {
+      setTrackingError("We couldn't identify the request to cancel. Refresh the request and try again.");
+      return;
+    }
     try {
-      if (id) await emergencyService.cancel(id, "Cancelled by customer");
-    } catch (error) {
-      console.error(error);
-    } finally {
+      const cancelledRequest = await emergencyService.cancel(id, "Cancelled by customer");
+      setLiveRequest(cancelledRequest);
       setScenario("cancelled");
+    } catch (error) {
+      setTrackingError(errorMessage(error, "We couldn't cancel the request. It may have changed—refresh and try again."));
     }
   };
 
@@ -1537,7 +1518,7 @@ export default function DriverApp({ initialScreen = "home" }: { initialScreen?: 
           vehicle={vehicle}
         />
       );
-      case "tracking": return <TrackingScreen onArrived={() => advanceEmergency(["nearby", "arrived"], "arrived")} onScenario={(s) => { if (s === "cancelled") { void cancelActiveRequest(); } else { setScenario(s); } }} request={liveRequest} userLocation={requestLocation ?? geo.point} providerLocation={liveRequest && liveRequest.status !== "requested" ? providerPoint : null} route={liveRequest && liveRequest.status !== "requested" ? routeCoords : null} error={trackingError} onRefresh={() => { const id = backendRequestId.current; if (id) void requestService.get(id).then(setLiveRequest).catch((e) => setTrackingError(errorMessage(e, "We couldn't refresh live tracking. We'll keep trying."))); }} />;
+      case "tracking": return <TrackingScreen onScenario={(s) => { if (s === "cancelled") { void cancelActiveRequest(); } else { setScenario(s); } }} request={liveRequest} userLocation={requestLocation ?? geo.point} providerLocation={providerPoint} route={routeCoords} error={trackingError} onRefresh={() => { const id = backendRequestId.current; if (id) void requestService.get(id).then(setLiveRequest).catch((e) => setTrackingError(errorMessage(e, "We couldn't refresh live tracking. We'll keep trying."))); }} />;
       case "arrived": return <ArrivedScreen onEstimate={() => advanceEmergency(["diagnosing", "awaitingApproval"], "estimate")} />;
       case "estimate": return <EstimateScreen onApprove={() => advanceEmergency(["repairing", "completed", "paying"], "payment")} onBack={() => setScreen("arrived")} />;
       case "payment": return <PaymentScreen onPaid={() => advanceEmergency(["paid"], "rating")} />;

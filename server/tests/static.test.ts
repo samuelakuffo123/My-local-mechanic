@@ -32,6 +32,9 @@ test("static handler serves the SPA shell, assets and API fallthrough", async ()
     const root = await fetch(`${base}/`);
     assert.equal(root.status, 200);
     assert.match(root.headers.get("content-type") ?? "", /text\/html/);
+    assert.equal(root.headers.get("x-frame-options"), "DENY");
+    assert.match(root.headers.get("content-security-policy") ?? "", /default-src 'self'/);
+    assert.match(root.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
     assert.match(await root.text(), /id="root"/);
 
     const deepLink = await fetch(`${base}/app/track/some-id`);
