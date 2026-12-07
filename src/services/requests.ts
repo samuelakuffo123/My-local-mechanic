@@ -6,6 +6,7 @@ export interface CreateRequestInput {
   vehicleId: string;
   kind: RequestKind;
   problem: string;
+  scheduledAt?: string;
   location?: { label?: string; lat?: number; lng?: number };
   region?: string;
   providerId?: string;
@@ -70,6 +71,7 @@ const localRequests: RequestService = {
       providerId: input.providerId ?? null,
       kind: input.kind,
       problem: input.problem,
+      scheduledAt: input.scheduledAt ?? null,
       location: { label: input.location?.label ?? null, lat: input.location?.lat ?? null, lng: input.location?.lng ?? null },
       providerLocation: null,
       region: input.region ?? null,

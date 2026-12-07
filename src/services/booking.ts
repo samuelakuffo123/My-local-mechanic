@@ -1,12 +1,11 @@
 import { requestService } from "./requests";
 import type { ServiceRequest } from "./apiTypes";
 
-// A booking is a scheduled service request (kind "booking"). Scheduling detail
-// is currently expressed through the request's problem/description until a
-// dedicated calendar/staffing model is added.
+// The requested appointment time is stored separately so providers can see it
+// without having to parse the customer's free-text notes.
 export interface BookingService {
   list(): Promise<ServiceRequest[]>;
-  create(input: { vehicleId: string; providerId?: string; service: string; problem: string; region?: string }): Promise<ServiceRequest>;
+  create(input: { vehicleId: string; providerId?: string; service: string; problem: string; scheduledAt: string; region?: string }): Promise<ServiceRequest>;
 }
 
 export const bookingService: BookingService = {
@@ -17,6 +16,7 @@ export const bookingService: BookingService = {
       providerId: input.providerId,
       kind: "booking",
       problem: input.problem,
+      scheduledAt: input.scheduledAt,
       region: input.region,
     })).request,
 };

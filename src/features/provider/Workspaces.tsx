@@ -135,6 +135,17 @@ function formatTime(value: string) {
   }).format(new Date(value));
 }
 
+function formatAppointment(value: string) {
+  return new Intl.DateTimeFormat("en-GH", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Africa/Accra",
+  }).format(new Date(value));
+}
+
 function formatDay(value: string) {
   return new Intl.DateTimeFormat("en-GH", {
     day: "numeric",
@@ -398,6 +409,7 @@ function IncomingCard({
           <span className="pw-overline">NEW {request.kind.toUpperCase()} REQUEST</span>
           <h3>{request.problem}</h3>
           <p><MapPin size={13} /> {request.location.label ?? request.region ?? "Location shared on accept"} · {formatTime(request.createdAt)}</p>
+          {request.scheduledAt && <p><Clock3 size={13} /> Preferred appointment: {formatAppointment(request.scheduledAt)}</p>}
         </div>
       </div>
       <div className="pw-incoming__meta">
@@ -601,6 +613,7 @@ function JobDetail({
           <span className="pw-overline">{request.ref} · {request.kind.toUpperCase()}</span>
           <h3>{request.problem}</h3>
           <p><MapPin size={13} /> {request.location.label ?? request.region ?? "Location shared by customer"}</p>
+          {request.scheduledAt && <p><Clock3 size={13} /> Preferred appointment: {formatAppointment(request.scheduledAt)}</p>}
         </div>
         <StatusPill status={request.status} />
       </div>

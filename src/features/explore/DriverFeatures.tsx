@@ -51,7 +51,7 @@ export type DriverFeatureStart = "hub" | "explore" | "booking" | "vehicles" | "t
 type Page = DriverFeatureStart | "booking-confirmed" | "history" | "reminders" | "tow-estimate" | "tow-submitted";
 
 type BookingSummary = { service: string; vehicle: string; when: string; ref?: string };
-type TowSummary = { ref?: string; pickup: string; destination: string; estimateGhs: number; distanceKm: number };
+type TowSummary = { ref?: string; pickup: string; destination: string };
 
 function vehicleLabel(vehicle: Vehicle) {
   return [vehicle.make, vehicle.model].filter(Boolean).join(" ").trim() || "Vehicle";
@@ -98,12 +98,12 @@ function buildSlots() {
   const slots: { date: Date; label: string }[] = [];
   for (let day = 0; day < 7; day += 1) {
     const base = new Date(today);
-    base.setHours(0, 0, 0, 0);
-    base.setDate(base.getDate() + day);
-    if (base.getDay() === 0) continue; // closed Sundays
+    base.setUTCHours(0, 0, 0, 0);
+    base.setUTCDate(base.getUTCDate() + day);
+    if (base.getUTCDay() === 0) continue;
     for (const hour of [9, 11, 14, 16]) {
       const slot = new Date(base);
-      slot.setHours(hour, 0, 0, 0);
+      slot.setUTCHours(hour, 0, 0, 0);
       if (slot.getTime() > Date.now() + 60 * 60 * 1000) {
         slots.push({ date: slot, label: formatDateTime(slot) });
       }
@@ -384,7 +384,6 @@ function Explore({ back, go }: { back: () => void; go: (page: Page) => void }) {
             <div className="explore-detail__meta">
               <span><Star size={13} fill="currentColor" /> {selected.rating > 0 ? selected.rating.toFixed(1) : "New"}</span>
               <span><MapPin size={13} /> {selected.distanceKm != null ? `${selected.distanceKm} km away` : "Distance pending"}</span>
-              {selected.lat != null && selected.lng != null && <span><Clock3 size={13} /> ~{Math.max(3, Math.round((selected.distanceKm ?? 4) * 3))} min</span>}
             </div>
             <div className="explore-detail__actions">
               <SButton onClick={() => requestProvider(selected)}>
@@ -450,8 +449,18 @@ function Booking({
     setSubmitting(true);
     setError(null);
     try {
-      const problem = [service, `Preferred time: ${slot}`, notes.trim() ? `Notes: ${notes.trim()}` : ""].filter(Boolean).join(". ");
-      const created = await bookingService.create({ vehicleId: vehicle.id, service, problem });
+      const selectedSlot = slots.find((item) => item.label === slot);
+      if (!selectedSlot) {
+        setError("Choose an available appointment time.");
+        return;
+      }
+      const problem = [service, notes.trim() ? `Notes: ${notes.trim()}` : ""].filter(Boolean).join(". ");
+      const created = await bookingService.create({
+        vehicleId: vehicle.id,
+        service,
+        problem,
+        scheduledAt: selectedSlot.date.toISOString(),
+      });
       onCreated({ service, vehicle: vehicleLabel(vehicle), when: slot, ref: (created as ServiceRequest | undefined)?.ref });
       go("booking-confirmed");
     } catch (err) {
@@ -865,7 +874,7 @@ function Tow({ go, back }: { go: (page: Page) => void; back: () => void }) {
         </div>
         <div className="s2-calm-note">
           <ShieldCheck size={17} />
-          <span>You’ll see an estimate before you submit the request. No payment is taken in the app yet.</span>
+          <span>A tow operator will send a quote for your approval before paid work begins. No charge is taken when you submit.</span>
         </div>
       </main>
     </div>
@@ -885,25 +894,11 @@ function TowEstimate({
   go: (page: Page) => void;
   onSubmitted: (summary: TowSummary) => void;
 }) {
-  const [pickup, setPickup] = useState("Current location");
-  const [destination, setDestination] = useState("Preferred workshop");
-  const [distanceKm, setDistanceKm] = useState(6);
+  const [pickup, setPickup] = useState("");
+  const [destination, setDestination] = useState("");
   const [towType, setTowType] = useState<"flatbed" | "wheel-lift" | "standard">("flatbed");
-  const [estimateGhs, setEstimateGhs] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void towService.estimate(distanceKm, towType).then((res) => {
-      if (active) setEstimateGhs(res.totalGhs);
-    }).catch(() => {
-      if (active) setEstimateGhs(null);
-    });
-    return () => {
-      active = false;
-    };
-  }, [distanceKm, towType]);
 
   const submit = async () => {
     if (!vehicle) {
@@ -919,7 +914,7 @@ function TowEstimate({
     try {
       const created = await towService.request({
         vehicleId: vehicle.id,
-        problem: `Tow requested (${towType}, ~${distanceKm} km). Pickup: ${pickup.trim()}. Destination: ${destination.trim()}.`,
+        problem: `Tow requested (${towType}). Pickup: ${pickup.trim()}. Destination: ${destination.trim()}.`,
         location: { label: pickup.trim() },
         region: "Greater Accra",
       });
@@ -927,8 +922,6 @@ function TowEstimate({
         ref: (created as ServiceRequest | undefined)?.ref,
         pickup: pickup.trim(),
         destination: destination.trim(),
-        estimateGhs: estimateGhs ?? 0,
-        distanceKm,
       });
       go("tow-submitted");
     } catch (err) {
@@ -940,11 +933,11 @@ function TowEstimate({
 
   return (
     <div className="s2-screen">
-      <Header onBack={back} title="Tow estimate" />
+      <Header onBack={back} title="Tow request" />
       <main className="s2-tow-estimate">
-        <span className="s2-kicker">ESTIMATE</span>
-        <h1>{estimateGhs != null ? formatMoney(estimateGhs) : "—"}</h1>
-        <p>Estimated total for a {towType} tow. A provider will confirm details before work begins.</p>
+        <span className="s2-kicker">REQUEST DETAILS</span>
+        <h1>Get a provider quote</h1>
+        <p>A verified tow operator will review your request and send a quote. You can approve the price before any paid work begins.</p>
 
         <div className="s2-notes" style={{ textAlign: "left", marginTop: 16 }}>
           {vehiclesLoading && <p className="s2-page-copy">Loading your vehicle…</p>}
@@ -988,16 +981,14 @@ function TowEstimate({
           </div>
 
           <label htmlFor="tow-pickup" style={{ marginTop: 12 }}>Pickup location</label>
-          <input id="tow-pickup" onChange={(e) => setPickup(e.target.value)} value={pickup} />
+          <input id="tow-pickup" onChange={(e) => setPickup(e.target.value)} placeholder="Enter an address or nearby landmark" value={pickup} />
           <label htmlFor="tow-destination">Destination</label>
-          <input id="tow-destination" onChange={(e) => setDestination(e.target.value)} value={destination} />
-          <label htmlFor="tow-distance">Approx. distance (km)</label>
-          <input id="tow-distance" min={1} onChange={(e) => setDistanceKm(Math.max(1, Number(e.target.value) || 1))} type="number" value={distanceKm} />
+          <input id="tow-destination" onChange={(e) => setDestination(e.target.value)} placeholder="Enter the destination or workshop" value={destination} />
         </div>
 
         <div className="s2-calm-note" style={{ marginTop: 12, textAlign: "left" }}>
           <ShieldCheck size={17} />
-          <span>This is an estimate, not a final quote. Live operator tracking will appear once connected.</span>
+          <span>No payment is taken with this request. Review the operator’s quote before approving any work.</span>
         </div>
       </main>
       <div className="s2-sticky">
@@ -1024,9 +1015,9 @@ function TowSubmitted({ go, summary }: { go: (page: Page) => void; summary: TowS
         <section>
           <Truck size={20} />
           <span>
-            <strong>{summary ? `${formatMoney(summary.estimateGhs)} estimate` : "Estimate saved"}</strong>
+            <strong>Quote pending</strong>
             <small>
-              {summary ? `${summary.pickup} → ${summary.destination} · ~${summary.distanceKm} km` : "Pickup and destination saved"}
+              {summary ? `${summary.pickup} → ${summary.destination}` : "Pickup and destination saved"}
               {summary?.ref ? ` · ${summary.ref}` : ""}
             </small>
           </span>

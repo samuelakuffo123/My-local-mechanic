@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, CalendarDays, CircleAlert, CreditCard, History, Wrench } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarDays, CircleAlert, CreditCard, History, Truck, Wrench } from "lucide-react";
 import { Link } from "react-router";
 import { AppLayout } from "../../components/AppLayout";
-import { bookingService } from "../../services/booking";
-import { emergencyService } from "../../services/emergency";
 import { paymentService, type Payment } from "../../services/payments";
-import type { RequestStatus } from "../../services/apiTypes";
+import { requestService } from "../../services/requests";
+import type { RequestStatus, ServiceRequest } from "../../services/apiTypes";
 import { errorMessage } from "../../services/errorMessage";
 import { useAppStore } from "../../state/store";
 
@@ -15,7 +14,7 @@ type ActivityItem = {
   detail: string;
   date: string;
   state: string;
-  kind: "booking" | "emergency" | "payment";
+  kind: "booking" | "emergency" | "tow" | "payment";
   trackId?: string;
 };
 
@@ -26,10 +25,24 @@ function formatDate(value: string) {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
+function formatAppointment(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Appointment time unavailable"
+    : new Intl.DateTimeFormat("en-GH", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone: "Africa/Accra",
+      }).format(date);
+}
+
 function getEmergencyState(status: RequestStatus) {
   if (status === "completed") return "Completed";
   if (status === "cancelled") return "Cancelled";
-  if (status === "requested") return "Saved · not dispatched";
+  if (status === "requested") return "Finding a provider";
   if (status === "accepted" || status === "enRoute" || status === "arrived") return "Provider update";
   if (status === "awaitingApproval" || status === "awaitingParts") return "Needs attention";
   return "In progress";
@@ -44,17 +57,22 @@ export function ActivityRoute() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([bookingService.list(), paymentService.list(), emergencyService.active()])
-      .then(([bookings, payments, emergency]) => {
+    Promise.all([requestService.list(), paymentService.list()])
+      .then(([requests, payments]) => {
         if (!active) return;
         const activity: ActivityItem[] = [
-          ...bookings.map((booking) => ({
-            id: `booking-${booking.id}`,
-            title: booking.problem || "Service booking",
-            detail: `Booking request · ${booking.status}`,
-            date: booking.createdAt,
-            state: booking.status,
-            kind: "booking" as const,
+          ...requests.map((request: ServiceRequest) => ({
+            id: `request-${request.id}`,
+            title: request.problem || (request.kind === "tow" ? "Tow request" : "Service request"),
+            detail: [
+              request.kind === "booking" ? "Booking request" : request.kind === "tow" ? "Tow request" : "Roadside request",
+              request.location.label ? `Pickup: ${request.location.label}` : "",
+              request.scheduledAt ? `Preferred: ${formatAppointment(request.scheduledAt)}` : "",
+            ].filter(Boolean).join(" · "),
+            date: request.updatedAt || request.createdAt,
+            state: getEmergencyState(request.status),
+            kind: request.kind,
+            trackId: request.status === "completed" || request.status === "cancelled" ? undefined : request.id,
           })),
           ...payments.map((payment: Payment) => ({
             id: `payment-${payment.id}`,
@@ -64,15 +82,6 @@ export function ActivityRoute() {
             state: payment.status === "pending" ? "Not charged" : payment.status,
             kind: "payment" as const,
           })),
-          ...(emergency ? [{
-            id: `emergency-${emergency.id}`,
-            title: emergency.problem || "Roadside assistance",
-            detail: emergency.location?.label ? `Pickup area: ${emergency.location.label}` : "Roadside request saved to your account.",
-            date: emergency.updatedAt || emergency.createdAt,
-            state: getEmergencyState(emergency.status),
-            kind: "emergency" as const,
-            trackId: emergency.status === "completed" || emergency.status === "cancelled" ? undefined : emergency.id,
-          }] : []),
         ];
         activity.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
         setItems(activity);
@@ -101,7 +110,7 @@ export function ActivityRoute() {
         ) : error ? null : items.length ? (
           <section className="activity-list" aria-label="Saved activity">
             {items.map((item) => {
-              const Icon = item.kind === "booking" ? CalendarDays : item.kind === "payment" ? CreditCard : CircleAlert;
+              const Icon = item.kind === "booking" ? CalendarDays : item.kind === "tow" ? Truck : item.kind === "payment" ? CreditCard : CircleAlert;
               return (
                 <article className="activity-card" key={item.id}>
                   <span className={`activity-card__icon activity-card__icon--${item.kind}`}><Icon size={18} /></span>
@@ -123,7 +132,7 @@ export function ActivityRoute() {
           <section className="activity-empty">
             <span><Wrench size={24} /></span>
             <h2>Your service history starts here</h2>
-            <p>Saved booking requests, roadside requests, and payment intents will appear here.</p>
+            <p>Bookings, tow and roadside requests, and payment intents will appear here.</p>
             <Link to="/app/services">Explore services <ArrowRight size={15} /></Link>
           </section>
         )}

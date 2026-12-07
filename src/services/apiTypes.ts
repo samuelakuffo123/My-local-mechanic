@@ -62,6 +62,7 @@ export interface ServiceRequest {
   providerId: string | null;
   kind: RequestKind;
   problem: string;
+  scheduledAt: string | null;
   location: { label: string | null; lat: number | null; lng: number | null };
   /** Last position published by the assigned provider, if they are sharing. */
   providerLocation: { lat: number; lng: number; updatedAt: string } | null;
