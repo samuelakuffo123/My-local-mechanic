@@ -4,7 +4,7 @@ import { auditFrom } from "./audit.ts";
 import { notify } from "./notifications.ts";
 import { newId, nowIso, publicRef } from "./util.ts";
 import { assertTransition, nextStatuses, type ActorRole, type RequestStatus } from "./stateMachine.ts";
-import { eligibleProviders, getProviderForUser, getProviderById } from "./providers.ts";
+import { eligibleProviders, getProviderForUser, getProviderById, providerMatchesRequest } from "./providers.ts";
 import type { AuthContext } from "./http.ts";
 
 export type RequestKind = "emergency" | "booking" | "tow";
@@ -13,6 +13,7 @@ export interface CreateRequestInput {
   vehicleId: string;
   kind: RequestKind;
   problem: string;
+  scheduledAt?: string;
   location?: { label?: string; lat?: number; lng?: number };
   region?: string;
   providerId?: string;
@@ -25,7 +26,7 @@ function actorRoleFor(auth: AuthContext): ActorRole {
 }
 
 const SELECT = `SELECT r.id, r.ref, r.customer_id as "customerId", r.vehicle_id as "vehicleId", r.provider_id as "providerId",
-  r.kind, r.problem, r.location_label as "locationLabel", r.lat, r.lng, r.region, r.status, r.version,
+  r.kind, r.problem, r.scheduled_at as "scheduledAt", r.location_label as "locationLabel", r.lat, r.lng, r.region, r.status, r.version,
   r.decline_count as "declineCount", r.cancellation_reason as "cancellationReason",
   r.provider_lat as "providerLat", r.provider_lng as "providerLng", r.provider_location_at as "providerLocationAt",
   r.created_at as "createdAt", r.updated_at as "updatedAt", r.accepted_at as "acceptedAt",
@@ -41,6 +42,7 @@ function hydrate(row: Record<string, unknown> | undefined) {
     providerId: (row.providerId as string) ?? null,
     kind: row.kind as RequestKind,
     problem: String(row.problem),
+    scheduledAt: (row.scheduledAt as string) ?? null,
     location: { label: (row.locationLabel as string) ?? null, lat: row.lat as number | null, lng: row.lng as number | null },
     providerLocation:
       row.providerLat != null && row.providerLng != null
@@ -75,13 +77,29 @@ export async function createRequest(auth: AuthContext, input: CreateRequestInput
   if (auth.role !== "driver" && auth.role !== "admin") throw forbidden("Only vehicle owners can request service.");
   if (!input.problem?.trim() || input.problem.trim().length < 4) throw badRequest("Describe the problem so a provider can prepare.");
   if (!["emergency", "booking", "tow"].includes(input.kind)) throw badRequest("Choose a valid service type.");
+  let scheduledAt: string | null = null;
+  if (input.kind === "booking") {
+    if (!input.scheduledAt) throw badRequest("Choose a preferred appointment time.", { field: "scheduledAt" });
+    const appointment = new Date(input.scheduledAt);
+    if (Number.isNaN(appointment.getTime())) throw badRequest("Choose a valid appointment time.", { field: "scheduledAt" });
+    if (appointment.getTime() <= Date.now()) throw badRequest("Choose an appointment time in the future.", { field: "scheduledAt" });
+    scheduledAt = appointment.toISOString();
+  } else if (input.scheduledAt !== undefined) {
+    throw badRequest("Only scheduled bookings can include an appointment time.", { field: "scheduledAt" });
+  }
   const vehicle = await get<{ ownerId: string }>(`SELECT owner_id as "ownerId" FROM vehicles WHERE id = ?`, [input.vehicleId]);
   if (!vehicle) throw notFound("Select a vehicle first.");
   if (vehicle.ownerId !== auth.userId && auth.role !== "admin") throw forbidden("That vehicle is not on your account.");
 
+  let dispatchProviders: Awaited<ReturnType<typeof eligibleProviders>>;
   if (input.providerId) {
     const provider = await getProviderById(input.providerId);
-    if (!provider || provider.status !== "verified") throw conflict("That provider is not available for dispatch.");
+    if (!provider || provider.status !== "verified" || !provider.available || !providerMatchesRequest(provider, input.kind, input.region)) {
+      throw conflict("That provider is not available for this request.");
+    }
+    dispatchProviders = [provider];
+  } else {
+    dispatchProviders = await eligibleProviders(input.kind, input.region ?? null);
   }
 
   const id = newId();
@@ -89,8 +107,8 @@ export async function createRequest(auth: AuthContext, input: CreateRequestInput
   const timestamp = nowIso();
   await tx(async () => {
     await run(
-      `INSERT INTO service_requests (id, ref, customer_id, vehicle_id, provider_id, kind, problem, location_label, lat, lng, region, status, version, decline_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', 0, 0, ?, ?)`,
+      `INSERT INTO service_requests (id, ref, customer_id, vehicle_id, provider_id, kind, problem, scheduled_at, location_label, lat, lng, region, status, version, decline_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', 0, 0, ?, ?)`,
       [
         id,
         reference,
@@ -99,6 +117,7 @@ export async function createRequest(auth: AuthContext, input: CreateRequestInput
         input.providerId ?? null,
         input.kind,
         input.problem.trim(),
+        scheduledAt,
         input.location?.label ?? null,
         input.location?.lat ?? null,
         input.location?.lng ?? null,
@@ -109,10 +128,16 @@ export async function createRequest(auth: AuthContext, input: CreateRequestInput
     );
     await logEvent(id, null, "requested", auth, "Request created");
     await auditFrom(auth, "request.create", "service_request", id, { kind: input.kind });
+    for (const provider of dispatchProviders) {
+      await notify(
+        provider.userId,
+        input.providerId ? "New job assigned" : "New service request",
+        `${reference}: ${input.problem.trim()}${scheduledAt ? ` · Preferred appointment: ${new Intl.DateTimeFormat("en-GH", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Accra" }).format(new Date(scheduledAt))}` : ""}`,
+      );
+    }
   });
 
-  const eligible = input.providerId ? [] : await eligibleProviders(input.kind, input.region ?? null);
-  return { request: await getRequestRaw(id), eligibleProviderIds: eligible.map((provider) => provider.id) };
+  return { request: await getRequestRaw(id), eligibleProviderIds: input.providerId ? [] : dispatchProviders.map((provider) => provider.id) };
 }
 
 export async function getRequestRaw(id: string) {
@@ -126,9 +151,12 @@ async function assertCanView(auth: AuthContext, request: NonNullable<Awaited<Ret
     return;
   }
   const provider = await getProviderForUser(auth.userId);
-  // Providers can see unassigned requests in their lane, plus their own jobs.
-  if (request.providerId && provider && request.providerId !== provider.id) throw forbidden();
-  if (!provider) throw forbidden();
+  if (!provider || provider.status !== "verified") throw forbidden("A verified provider profile is required.");
+  if (request.providerId) {
+    if (request.providerId !== provider.id) throw forbidden();
+    return;
+  }
+  if (request.status !== "requested" || !provider.available || !providerMatchesRequest(provider, request.kind, request.region)) throw forbidden();
 }
 
 export async function getRequest(auth: AuthContext, id: string) {
@@ -148,14 +176,23 @@ export async function listRequests(auth: AuthContext) {
   } else {
     const provider = await getProviderForUser(auth.userId);
     if (!provider) return { items: [] };
+    if (provider.status !== "verified") throw forbidden("A verified provider profile is required.");
     // Mechanics work both emergency call-outs and scheduled bookings; tow
     // operators only see tow jobs; vendors do not receive service requests.
     const kinds = provider.type === "tow" ? ["tow"] : provider.type === "mechanic" ? ["emergency", "booking"] : [];
     if (kinds.length === 0) return { items: [] };
-    rows = await all(`${SELECT} WHERE r.provider_id = ? OR (r.provider_id IS NULL AND r.kind IN (${kinds.map(() => "?").join(",")})) ORDER BY r.created_at DESC LIMIT 100`, [
+    rows = await all(`${SELECT} WHERE r.provider_id = ? OR (
+      r.provider_id IS NULL AND r.kind IN (${kinds.map(() => "?").join(",")})
+      AND NOT EXISTS (
+        SELECT 1 FROM service_request_events e
+        WHERE e.request_id = r.id AND e.actor_id = ? AND e.from_status = 'requested' AND e.to_status = 'requested'
+      )
+    ) ORDER BY r.created_at DESC LIMIT 100`, [
       provider.id,
       ...kinds,
+      auth.userId,
     ]);
+    rows = rows.filter((row) => row.providerId === provider.id || (provider.available && row.status === "requested" && providerMatchesRequest(provider, row.kind as RequestKind, row.region as string | null)));
   }
   return { items: rows.map(hydrate) };
 }
@@ -164,6 +201,7 @@ async function requireProvider(request: NonNullable<Awaited<ReturnType<typeof ge
   const provider = await getProviderForUser(auth.userId);
   if (!provider) throw forbidden("Create a provider profile first.");
   if (provider.status !== "verified") throw conflict("Your provider account is not verified.");
+  if (!request.providerId && (!provider.available || !providerMatchesRequest(provider, request.kind, request.region))) throw forbidden();
   if (request.providerId && request.providerId !== provider.id) throw conflict("This job is assigned to another provider.");
   return provider;
 }
@@ -174,10 +212,18 @@ export async function assignProvider(auth: AuthContext, id: string, providerId: 
   if (request.customerId !== auth.userId && auth.role !== "admin") throw forbidden();
   if (request.status !== "requested") throw conflict("A provider can only be assigned while the request is open.");
   const provider = await getProviderById(providerId);
-  if (!provider || provider.status !== "verified") throw conflict("That provider is not verified.");
-  await run("UPDATE service_requests SET provider_id = ?, updated_at = ? WHERE id = ?", [providerId, nowIso(), id]);
-  await logEvent(id, request.status, request.status, auth, `Assigned to ${provider.businessName}`);
-  await notify(provider.userId, "New job assigned", `${request.ref}: ${request.problem}`);
+  if (!provider || provider.status !== "verified" || !provider.available || !providerMatchesRequest(provider, request.kind, request.region)) {
+    throw conflict("That provider is not available for this request.");
+  }
+  await tx(async () => {
+    const updated = await run(
+      "UPDATE service_requests SET provider_id = ?, updated_at = ? WHERE id = ? AND status = 'requested'",
+      [providerId, nowIso(), id],
+    );
+    if (updated.changes === 0) throw conflict("This request is no longer open.");
+    await logEvent(id, request.status, request.status, auth, `Assigned to ${provider.businessName}`);
+    await notify(provider.userId, "New job assigned", `${request.ref}: ${request.problem}`);
+  });
   return await getRequestRaw(id);
 }
 
@@ -190,10 +236,11 @@ export async function acceptRequest(auth: AuthContext, id: string) {
   const check = assertTransition("requested", "accepted", "provider");
   if (!check.ok) throw conflict(check.reason);
   await tx(async () => {
-    await run(
-      "UPDATE service_requests SET provider_id = ?, status = 'accepted', version = version + 1, accepted_at = ?, updated_at = ? WHERE id = ?",
-      [provider.id, nowIso(), nowIso(), id],
+    const updated = await run(
+      "UPDATE service_requests SET provider_id = ?, status = 'accepted', version = version + 1, accepted_at = ?, updated_at = ? WHERE id = ? AND status = 'requested' AND (provider_id IS NULL OR provider_id = ?)",
+      [provider.id, nowIso(), nowIso(), id, provider.id],
     );
+    if (updated.changes === 0) throw conflict("Another provider already accepted this request.");
     await logEvent(id, "requested", "accepted", auth, "Provider accepted");
     await auditFrom(auth, "request.accept", "service_request", id);
     await notify(request.customerId, "Provider accepted your request", `${request.ref}: ${provider.businessName} is preparing to help.`);
@@ -209,10 +256,11 @@ export async function declineRequest(auth: AuthContext, id: string, reason?: str
     throw conflict("You cannot decline this job.");
   }
   await tx(async () => {
-    await run(
-      "UPDATE service_requests SET provider_id = NULL, decline_count = decline_count + 1, updated_at = ? WHERE id = ?",
-      [nowIso(), id],
+    const updated = await run(
+      "UPDATE service_requests SET provider_id = NULL, decline_count = decline_count + 1, updated_at = ? WHERE id = ? AND status = 'requested' AND (provider_id IS NULL OR provider_id = ?)",
+      [nowIso(), id, provider.id],
     );
+    if (updated.changes === 0) throw conflict("This request has already been accepted or changed.");
     await logEvent(id, request.status, request.status, auth, `Declined: ${reason ?? "no reason given"}`);
     await auditFrom(auth, "request.decline", "service_request", id, { reason });
     await notify(request.customerId, "Provider unavailable", `We're finding another provider for ${request.ref}.`);
@@ -224,7 +272,10 @@ export async function transition(auth: AuthContext, id: string, to: RequestStatu
   const request = await getRequestRaw(id);
   if (!request) throw notFound("Request not found.");
   const actorRole = actorRoleFor(auth);
-  if (actorRole === "provider") await requireProvider(request, auth);
+  if (actorRole === "provider") {
+    const provider = await requireProvider(request, auth);
+    if (request.providerId !== provider.id) throw forbidden("Accept the request before updating its status.");
+  }
   if (actorRole === "customer" && request.customerId !== auth.userId) throw forbidden();
 
   const check = assertTransition(request.status, to, actorRole);
@@ -238,10 +289,11 @@ export async function transition(auth: AuthContext, id: string, to: RequestStatu
 
   await tx(async () => {
     const completedAt = to === "completed" ? nowIso() : null;
-    await run(
-      `UPDATE service_requests SET status = ?, version = version + 1, updated_at = ?, completed_at = COALESCE(?, completed_at) WHERE id = ?`,
-      [to, nowIso(), completedAt, id],
+    const updated = await run(
+      `UPDATE service_requests SET status = ?, version = version + 1, updated_at = ?, completed_at = COALESCE(?, completed_at) WHERE id = ? AND status = ? AND version = ?`,
+      [to, nowIso(), completedAt, id, request.status, request.version],
     );
+    if (updated.changes === 0) throw conflict("This request has already changed. Refresh and try again.");
     await logEvent(id, request.status, to, auth, note);
     await auditFrom(auth, "request.transition", "service_request", id, { from: request.status, to });
     const pretty = to.replace(/([A-Z])/g, " $1").toLowerCase();
@@ -262,13 +314,15 @@ export async function cancelRequest(auth: AuthContext, id: string, reason: strin
     if (!["accepted", "enRoute", "arrived", "diagnosing", "awaitingApproval"].includes(request.status)) {
       throw conflict("Work has started; raise a dispute instead of cancelling.");
     }
-    await requireProvider(request, auth);
+    const provider = await requireProvider(request, auth);
+    if (request.providerId !== provider.id) throw forbidden("Only the assigned provider can cancel this request.");
   }
   await tx(async () => {
-    await run(
-      "UPDATE service_requests SET status = 'cancelled', cancellation_reason = ?, cancelled_at = ?, version = version + 1, updated_at = ? WHERE id = ?",
-      [reason || "No reason given", nowIso(), nowIso(), id],
+    const updated = await run(
+      "UPDATE service_requests SET status = 'cancelled', cancellation_reason = ?, cancelled_at = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = ? AND version = ?",
+      [reason || "No reason given", nowIso(), nowIso(), id, request.status, request.version],
     );
+    if (updated.changes === 0) throw conflict("This request has already changed. Refresh and try again.");
     await logEvent(id, request.status, "cancelled", auth, reason);
     await auditFrom(auth, "request.cancel", "service_request", id, { reason });
   });
@@ -290,6 +344,7 @@ export async function availableActions(auth: AuthContext, id: string) {
   const request = await getRequestRaw(id);
   if (!request) throw notFound("Request not found.");
   await assertCanView(auth, request);
+  if (auth.role !== "driver" && auth.role !== "admin" && request.providerId !== (await getProviderForUser(auth.userId))?.id) return [];
   return nextStatuses(request.status, actorRoleFor(auth));
 }
 

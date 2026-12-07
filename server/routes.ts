@@ -40,6 +40,24 @@ function queryValue(context: RequestContext, key: string): string | undefined {
   return value === null ? undefined : value;
 }
 
+function optionalLocation(value: unknown): { label?: string; lat?: number; lng?: number } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const body = asObject(value);
+  const label = optionalString(body, "label", { max: 160 });
+  const lat = optionalNumber(body, "lat");
+  const lng = optionalNumber(body, "lng");
+  if ((lat === undefined) !== (lng === undefined)) {
+    throw badRequest("Latitude and longitude must be provided together.", { field: "location" });
+  }
+  if (lat !== undefined && (lat < -90 || lat > 90)) {
+    throw badRequest("Latitude must be between -90 and 90.", { field: "lat" });
+  }
+  if (lng !== undefined && (lng < -180 || lng > 180)) {
+    throw badRequest("Longitude must be between -180 and 180.", { field: "lng" });
+  }
+  return { label, lat, lng };
+}
+
 export function registerRoutes() {
   // --- Health ------------------------------------------------------------
   httpGet("/api/health", () => ({ ok: true, service: "mechnow-api", time: new Date().toISOString() }), true);
@@ -241,7 +259,8 @@ export function registerRoutes() {
       vehicleId: requireString(body, "vehicleId"),
       kind: enumValue(body, "kind", ["emergency", "booking", "tow"] as const),
       problem: requireString(body, "problem", { min: 4, max: 2000 }),
-      location: body.location as { label?: string; lat?: number; lng?: number } | undefined,
+      scheduledAt: optionalString(body, "scheduledAt", { max: 40 }),
+      location: optionalLocation(body.location),
       region: optionalString(body, "region"),
       providerId: optionalString(body, "providerId"),
     });
@@ -321,7 +340,7 @@ export function registerRoutes() {
       requestId: requireString(body, "requestId"),
       amountGhs: requireNumber(body, "amountGhs", { min: 0.01 }),
       method: enumValue(body, "method", ["momo", "cash", "card"] as const),
-      idempotencyKey: requireString(body, "idempotencyKey"),
+      idempotencyKey: requireString(body, "idempotencyKey", { max: 128 }),
       customerPhone: optionalPhone(body, "customerPhone"),
     });
   });

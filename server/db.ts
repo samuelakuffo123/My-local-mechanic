@@ -398,6 +398,23 @@ const migrations: { version: number; name: string; sql: string }[] = [
     name: "provider_managed_otp",
     sql: `ALTER TABLE otp_codes ADD COLUMN provider_managed BOOLEAN NOT NULL DEFAULT FALSE;`,
   },
+  {
+    version: 7,
+    name: "customer_scoped_payment_idempotency",
+    sql: `
+      DROP INDEX idx_payments_idem;
+      CREATE UNIQUE INDEX idx_payments_idem ON payments(customer_id, idempotency_key);
+      CREATE INDEX idx_payments_request_status ON payments(request_id, status);
+    `,
+  },
+  {
+    version: 8,
+    name: "scheduled_service_requests",
+    sql: `
+      ALTER TABLE service_requests ADD COLUMN scheduled_at TEXT;
+      CREATE INDEX idx_requests_scheduled ON service_requests(scheduled_at);
+    `,
+  },
 ];
 
 function migrateSqlite(handle: DatabaseSync) {

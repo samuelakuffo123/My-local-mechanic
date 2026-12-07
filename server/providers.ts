@@ -33,6 +33,15 @@ export interface NearbyProvider extends ProviderProfile {
   distanceKm: number | null;
 }
 
+export function providerMatchesRequest(provider: ProviderProfile, kind: "emergency" | "booking" | "tow", region?: string | null) {
+  const expectedType = kind === "tow" ? "tow" : "mechanic";
+  if (provider.type !== expectedType) return false;
+  if (!region) return true;
+  const requested = region.trim().toLowerCase();
+  return provider.region?.trim().toLowerCase() === requested ||
+    provider.serviceAreas.some((area) => area.trim().toLowerCase() === requested);
+}
+
 function hydrate(row: Record<string, unknown>): ProviderProfile {
   return {
     id: String(row.id),
@@ -144,11 +153,7 @@ export async function eligibleProviders(kind: "emergency" | "booking" | "tow", r
     `${SELECT} WHERE status = 'verified' AND available = 1 AND type = ? ORDER BY reliability DESC, rating DESC`,
     [wanted],
   )).map(hydrate);
-  if (region) {
-    const inRegion = rows.filter((row) => !row.region || row.region.toLowerCase() === region.toLowerCase());
-    if (inRegion.length > 0) rows = inRegion;
-  }
-  return rows;
+  return rows.filter((provider) => providerMatchesRequest(provider, kind, region));
 }
 
 function distanceKm(from: { lat: number; lng: number }, to: { lat: number; lng: number }) {

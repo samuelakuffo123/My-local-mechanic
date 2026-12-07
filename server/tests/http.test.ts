@@ -171,6 +171,39 @@ test("HTTP boundary: routing, auth, ownership and response shapes", async () => 
     assert.equal(idor.status, 403, "vehicles are scoped to their owner");
 
     // --- Live request locations are persisted and stay scoped ----------------
+    const invalidLocationShape = await call("/api/service-requests", {
+      token,
+      body: {
+        vehicleId: created.json.id,
+        kind: "emergency",
+        problem: "Car will not start",
+        location: "Oxford Street, Osu",
+      },
+    });
+    assert.equal(invalidLocationShape.status, 400, "location must be a structured object");
+
+    const incompleteCoordinates = await call("/api/service-requests", {
+      token,
+      body: {
+        vehicleId: created.json.id,
+        kind: "emergency",
+        problem: "Car will not start",
+        location: { lat: 5.6037 },
+      },
+    });
+    assert.equal(incompleteCoordinates.status, 400, "latitude and longitude must be provided together");
+
+    const invalidCoordinates = await call("/api/service-requests", {
+      token,
+      body: {
+        vehicleId: created.json.id,
+        kind: "emergency",
+        problem: "Car will not start",
+        location: { lat: 95, lng: -0.187 },
+      },
+    });
+    assert.equal(invalidCoordinates.status, 400, "coordinates outside geographic bounds are rejected");
+
     const createdRequest = await call("/api/service-requests", {
       token,
       body: {
