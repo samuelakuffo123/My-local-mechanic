@@ -3,7 +3,8 @@
 @import "./design/tokens.css";
 
 :root {
-  font-family: "Manrope", Inter, system-ui, sans-serif;
+  font-family: var(--font-body);
+  font-size: var(--type-body);
   color: var(--text);
   background: var(--bg);
   font-synthesis: none;

@@ -57,17 +57,17 @@ h3 {
 }
 
 h1 {
-  font-size: clamp(28px, 4.4vw, 34px);
+  font-size: clamp(28px, 4.4vw, var(--type-display));
   line-height: 1.08;
 }
 
 h2 {
-  font-size: 20px;
+  font-size: var(--type-title);
   line-height: 1.2;
 }
 
 h3 {
-  font-size: 16px;
+  font-size: var(--type-body);
   line-height: 1.3;
 }
 

@@ -239,6 +239,21 @@ test("HTTP boundary: routing, auth, ownership and response shapes", async () => 
     const adminToken = adminLogin.json.token as string;
     assert.ok(adminId);
 
+    const adminOtp = await call("/api/auth/otp/request", { body: { phone: "0200000000" } });
+    const roleMismatch = await call("/api/auth/verify", {
+      body: { phone: "0200000000", code: adminOtp.json.devCode, role: "mechanic" },
+    });
+    assert.equal(roleMismatch.status, 409, "signup cannot silently enter an existing admin account");
+    assert.match(
+      ((roleMismatch.json.error as { message?: string }).message ?? ""),
+      /already has an account with the admin role/i,
+    );
+    const adminOtpLogin = await call("/api/auth/verify", {
+      body: { phone: "0200000000", code: adminOtp.json.devCode },
+    });
+    assert.equal(adminOtpLogin.status, 200, "the unconsumed OTP can still sign in to its existing account");
+    assert.equal((adminOtpLogin.json.user as { role?: string }).role, "admin");
+
     const mechOtp = await call("/api/auth/otp/request", { body: { phone: "0244000002" } });
     const mech = await call("/api/auth/verify", {
       body: { phone: "0244000002", code: mechOtp.json.devCode, name: "Kofi", role: "mechanic" },

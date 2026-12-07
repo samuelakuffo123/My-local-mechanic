@@ -98,12 +98,18 @@ test("Google sign-in verifies tokens, links emails, and issues MechNow sessions"
     assert.equal(patched.status, 200);
 
     const linked = await call("/api/auth/google", {
-      body: { accessToken: "valid-google-access-token", role: "mechanic" },
+      body: { accessToken: "valid-google-access-token" },
     });
     assert.equal(linked.status, 200);
     assert.equal(linked.json.user.id, phoneSession.json.user.id, "verified email links to the existing user");
-    assert.equal(linked.json.user.role, "driver", "an existing account's role is not changed");
+    assert.equal(linked.json.user.role, "driver");
     assert.equal(await userCount(), 1);
+
+    const roleMismatch = await call("/api/auth/google", {
+      body: { accessToken: "valid-google-access-token", role: "mechanic" },
+    });
+    assert.equal(roleMismatch.status, 409, "Google signup cannot silently enter an account with another role");
+    assert.equal(await userCount(), 1, "role mismatch does not create another account");
 
     // A new Google identity creates a driver/provider and returns a usable session.
     const created = await call("/api/auth/google", {

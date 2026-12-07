@@ -319,7 +319,7 @@ export function AuthPlaceholder() {
         phone: target,
         code,
         name: name || undefined,
-        role,
+        role: mode === "signup" ? role : undefined,
       });
       clearPendingOtp();
       await finishSignIn(session.user);

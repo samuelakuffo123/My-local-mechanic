@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { config } from "./config.ts";
 import { all, get, run, tx } from "./db.ts";
-import { AppError, forbidden, tooMany, unauthorized, badRequest } from "./errors.ts";
+import { AppError, conflict, forbidden, tooMany, unauthorized, badRequest } from "./errors.ts";
 import { deliverOtp, verifyProviderOtp, PROVIDER_OTP_INVALID } from "./sms.ts";
 import { auditFrom } from "./audit.ts";
 import {
@@ -129,14 +129,22 @@ export async function verifyOtp(rawPhone: string, code: string, options: { name?
     throw badRequest("That code is incorrect.");
   }
 
-  const role: Role = options.role && SELF_SERVE_ROLES.includes(options.role) ? options.role : "driver";
+  const requestedRole = options.role && SELF_SERVE_ROLES.includes(options.role) ? options.role : undefined;
+  const role: Role = requestedRole ?? "driver";
   const issued = await tx(async () => {
+    let user = await get<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE phone = ?`, [phone]);
+    if (user && requestedRole && user.role !== requestedRole) {
+      throw conflict(
+        `This phone number already has an account with the ${user.role} role. Use that account to sign in or choose another number for a ${requestedRole} account.`,
+        { field: "role" },
+      );
+    }
+
     // Once one code is used, retire every other pending code for this number.
     await run(
       "UPDATE otp_codes SET consumed_at = ? WHERE phone = ? AND consumed_at IS NULL",
       [nowIso(), phone],
     );
-    let user = await get<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE phone = ?`, [phone]);
     if (!user) {
       const id = newId();
       const timestamp = nowIso();
@@ -255,7 +263,8 @@ async function verifyGoogleAccessToken(accessToken: string): Promise<GoogleIdent
 /** Verifies a Google access token, links the account, then issues a MechNow session. */
 export async function signInWithGoogle(accessToken: string, options: { role?: Role } = {}) {
   const identity = await verifyGoogleAccessToken(accessToken);
-  const role: Role = options.role && SELF_SERVE_ROLES.includes(options.role) ? options.role : "driver";
+  const requestedRole = options.role && SELF_SERVE_ROLES.includes(options.role) ? options.role : undefined;
+  const role: Role = requestedRole ?? "driver";
 
   const user = await tx(async () => {
     const columns = USER_COLUMNS;
@@ -271,6 +280,12 @@ export async function signInWithGoogle(accessToken: string, options: { role?: Ro
 
     if (existing) {
       if (existing.status !== "active") throw forbidden("This account is not active.");
+      if (requestedRole && existing.role !== requestedRole) {
+        throw conflict(
+          `This email already has an account with the ${existing.role} role. Use that account to sign in or choose another email for a ${requestedRole} account.`,
+          { field: "role" },
+        );
+      }
       if (!existing.email) {
         await run("UPDATE users SET email = ?, updated_at = ? WHERE id = ?", [identity.email, nowIso(), existing.id]);
         existing = await get<UserRow>(`SELECT ${columns} FROM users WHERE id = ?`, [existing.id]);
