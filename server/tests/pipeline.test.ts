@@ -18,6 +18,7 @@ test("end-to-end P0 job pipeline", async () => {
   const estimates = await import("../estimates.ts");
   const payments = await import("../payments.ts");
   const disputes = await import("../disputes.ts");
+  const notifications = await import("../notifications.ts");
   const seed = await import("../seed.ts");
   const admin = await import("../admin.ts");
 
@@ -61,6 +62,59 @@ test("end-to-end P0 job pipeline", async () => {
 
   // 5. Provider accepts and drives the lifecycle up to diagnosis.
   const requestId = created.request!.id;
+  assert.ok(
+    (await notifications.listNotifications(mechAuth.userId)).some(
+      (notification) => notification.title === "New service request" && notification.body.includes(created.request!.ref),
+    ),
+    "eligible providers receive a durable dispatch notification",
+  );
+  assert.ok((await requests.listRequests(mechAuth)).items.some((request) => request.id === requestId));
+  await assert.rejects(
+    requests.transition(mechAuth, requestId, "accepted"),
+    /accept the request before updating its status/i,
+    "providers must use the atomic accept action before transitioning a job",
+  );
+
+  const outOfRegion = await requests.createRequest(driverAuth, {
+    vehicleId: vehicle!.id,
+    kind: "emergency",
+    problem: "The vehicle has stopped and will not restart.",
+    region: "Ashanti",
+  });
+  assert.equal(outOfRegion.eligibleProviderIds.length, 0);
+  await assert.rejects(
+    requests.getRequest(mechAuth, outOfRegion.request!.id),
+    /permission/i,
+    "providers outside the request region cannot read an unassigned request",
+  );
+  await assert.rejects(requests.acceptRequest(mechAuth, outOfRegion.request!.id), /permission/i);
+  await requests.cancelRequest(driverAuth, outOfRegion.request!.id, "No provider available in this region");
+
+  const scheduledAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+  const booking = await requests.createRequest(driverAuth, {
+    vehicleId: vehicle!.id,
+    kind: "booking",
+    problem: "Brake inspection",
+    scheduledAt,
+    region: "Greater Accra",
+  });
+  assert.equal(booking.request?.scheduledAt, scheduledAt, "booking time is persisted as structured data");
+  assert.ok(
+    (await notifications.listNotifications(mechAuth.userId)).some(
+      (notification) => notification.body.includes("Preferred appointment:"),
+    ),
+    "providers are notified of a booking's preferred appointment time",
+  );
+  await assert.rejects(
+    requests.createRequest(driverAuth, {
+      vehicleId: vehicle!.id,
+      kind: "booking",
+      problem: "Routine service",
+    }),
+    /preferred appointment time/i,
+    "bookings cannot be created without a selected appointment time",
+  );
+
   await requests.acceptRequest(mechAuth, requestId);
   await requests.transition(mechAuth, requestId, "enRoute");
 
@@ -97,22 +151,58 @@ test("end-to-end P0 job pipeline", async () => {
   assert.equal(approved?.status, "approved");
   assert.equal((await requests.getRequestRaw(requestId))?.status, "repairing");
 
-  // 7. Payment cannot exceed the approved estimate.
+  // 7. Payment opens only after completion and cannot exceed the remaining approved balance.
+  await assert.rejects(
+    payments.createIntent(driverAuth, { requestId, amountGhs: 1, method: "momo", idempotencyKey: "idem-early" }),
+    /completed/i,
+  );
+  await requests.transition(mechAuth, requestId, "completed");
   await assert.rejects(
     payments.createIntent(driverAuth, { requestId, amountGhs: 900, method: "momo", idempotencyKey: "idem-over" }),
     /exceeds/i,
   );
 
-  const intent = await payments.createIntent(driverAuth, { requestId, amountGhs: 350, method: "momo", idempotencyKey: "idem-1" });
+  const intent = await payments.createIntent(driverAuth, { requestId, amountGhs: 200, method: "momo", idempotencyKey: "idem-1" });
   assert.equal(intent.payment?.status, "pending");
+  await assert.rejects(
+    payments.requestRefund(driverAuth, intent.payment!.id, 1, "Refund before settlement"),
+    /settled/i,
+    "an unsettled payment cannot be refunded",
+  );
   // Idempotent replay returns the same payment.
-  const replay = await payments.createIntent(driverAuth, { requestId, amountGhs: 350, method: "momo", idempotencyKey: "idem-1" });
+  const replay = await payments.createIntent(driverAuth, { requestId, amountGhs: 200, method: "momo", idempotencyKey: "idem-1" });
   assert.equal(replay.reused, true);
   assert.equal(replay.payment?.id, intent.payment?.id);
-
-  await requests.transition(mechAuth, requestId, "completed");
+  await assert.rejects(
+    payments.createIntent(driverAuth, { requestId, amountGhs: 150, method: "momo", idempotencyKey: "idem-1" }),
+    /different payment/i,
+  );
+  await assert.rejects(
+    payments.createIntent(driverAuth, { requestId, amountGhs: 200, method: "momo", idempotencyKey: "idem-over-remaining" }),
+    /remaining approved balance/i,
+  );
+  const failedIntent = await payments.createIntent(driverAuth, { requestId, amountGhs: 150, method: "momo", idempotencyKey: "idem-2" });
+  assert.equal(failedIntent.payment?.status, "pending");
+  await payments.handleWebhook(
+    "dev",
+    JSON.stringify({ providerRef: failedIntent.payment?.providerRef, status: "failed" }),
+    "dev-signature",
+  );
+  assert.equal((await payments.getPaymentRaw(failedIntent.payment!.id))?.status, "failed");
+  const secondIntent = await payments.createIntent(driverAuth, { requestId, amountGhs: 150, method: "momo", idempotencyKey: "idem-3" });
   const paid = await payments.confirmDevPayment(driverAuth, intent.payment!.id);
   assert.equal(paid?.status, "paid");
+  const secondPaid = await payments.confirmDevPayment(driverAuth, secondIntent.payment!.id);
+  assert.equal(secondPaid?.status, "paid");
+  const firstRefund = await payments.requestRefund(driverAuth, intent.payment!.id, 150, "Partial refund");
+  assert.equal(firstRefund.status, "processed");
+  const concurrentRefunds = await Promise.allSettled([
+    payments.requestRefund(driverAuth, intent.payment!.id, 40, "Concurrent refund A"),
+    payments.requestRefund(driverAuth, intent.payment!.id, 40, "Concurrent refund B"),
+  ]);
+  assert.equal(concurrentRefunds.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(concurrentRefunds.filter((result) => result.status === "rejected").length, 1);
+  assert.equal((await payments.getPaymentRaw(intent.payment!.id))?.status, "partially_refunded");
 
   // 8. Service history links the completed job, approved estimate and payment.
   const history = await requests.serviceHistory(driverAuth, vehicle!.id);
@@ -128,8 +218,27 @@ test("end-to-end P0 job pipeline", async () => {
   // 10. Admin metrics are live, not fabricated.
   const metrics = await admin.platformMetrics();
   assert.equal(metrics.requests.completed, 1);
-  assert.equal(metrics.payments.paidCount, 1);
-  assert.equal(metrics.payments.paidValueGhs, 350);
+  assert.equal(metrics.payments.paidCount, 2);
+  assert.equal(metrics.payments.paidValueGhs, 160);
+
+  const declinedRequest = await requests.createRequest(driverAuth, {
+    vehicleId: vehicle!.id,
+    kind: "emergency",
+    problem: "The engine is making a loud knocking sound.",
+    region: "Greater Accra",
+  });
+  const declinedId = declinedRequest.request!.id;
+  await requests.declineRequest(mechAuth, declinedId, "Unable to take this job");
+  assert.ok(
+    !(await requests.listRequests(mechAuth)).items.some((request) => request.id === declinedId),
+    "a provider no longer sees a request after declining it",
+  );
+  assert.ok(
+    (await notifications.listNotifications(driverAuth.userId)).some(
+      (notification) => notification.title === "Provider unavailable" && notification.body.includes(declinedRequest.request!.ref),
+    ),
+    "the customer is notified when a provider declines",
+  );
 
   closeDatabase();
 });

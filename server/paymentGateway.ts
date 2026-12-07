@@ -24,7 +24,7 @@ export interface ChargeIntent {
 
 export interface RefundResult {
   providerRef: string;
-  status: "processed" | "failed";
+  status: "processed" | "failed" | "pending";
 }
 
 export interface PaymentGateway {
@@ -106,7 +106,16 @@ const paystackGateway: PaymentGateway = {
       headers: { Authorization: `Bearer ${config.paystackSecretKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ transaction: input.providerRef, amount: Math.round(input.amountGhs * 100) }),
     });
-    return { providerRef: input.providerRef, status: response.ok ? "processed" : "failed" };
+    const payload = (await response.json()) as { data?: { status?: string } };
+    if (!response.ok && response.status < 500) {
+      return { providerRef: input.providerRef, status: "failed" };
+    }
+    if (!response.ok) throw new Error("Payment gateway refund status is uncertain.");
+    if (payload.data?.status === "processed") return { providerRef: input.providerRef, status: "processed" };
+    if (payload.data?.status === "failed" || payload.data?.status === "rejected") {
+      return { providerRef: input.providerRef, status: "failed" };
+    }
+    return { providerRef: input.providerRef, status: "pending" };
   },
   verifyWebhook(rawBody, signature) {
     // Paystack signs the RAW request body with HMAC-SHA512 using the secret key.

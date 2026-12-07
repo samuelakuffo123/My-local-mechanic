@@ -45,8 +45,13 @@ export async function platformMetrics() {
       total: await count(`SELECT COUNT(*) as "value" FROM disputes`),
     },
     payments: {
-      paidCount: await count(`SELECT COUNT(*) as "value" FROM payments WHERE status = 'paid'`),
-      paidValueGhs: Number((await (await get<{ value: number }>(`SELECT COALESCE(SUM(amount_ghs),0) as "value" FROM payments WHERE status = 'paid'`))?.value) ?? 0),
+      paidCount: await count(`SELECT COUNT(*) as "value" FROM payments WHERE status IN ('paid', 'partially_refunded')`),
+      paidValueGhs: Number((await (await get<{ value: number }>(
+        `SELECT COALESCE(SUM(p.amount_ghs - COALESCE((
+          SELECT SUM(r.amount_ghs) FROM refunds r WHERE r.payment_id = p.id AND r.status = 'processed'
+        ), 0)), 0) as "value"
+         FROM payments p WHERE p.status IN ('paid', 'partially_refunded')`,
+      ))?.value) ?? 0),
     },
     // Note: values are computed live; no fabricated targets or market claims.
     generatedAt: new Date().toISOString(),
