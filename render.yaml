@@ -24,30 +24,6 @@ services:
       # Neon direct connection string, used only for migrations at boot.
       - key: DATABASE_URL_UNPOOLED
         sync: false
-      # Other services declared in neon.ts. The app does not consume them yet;
-      # they are injected so `neon env pull` values are available at runtime.
-      - key: NEON_AUTH_BASE_URL
-        sync: false
-      - key: NEON_AUTH_JWKS_URL
-        sync: false
-      - key: NEON_FUNCTION_HOST_SUFFIX
-        sync: false
-      - key: NEON_AI_GATEWAY_BASE_URL
-        sync: false
-      - key: NEON_AI_GATEWAY_TOKEN
-        sync: false
-      - key: NEON_REALTIME_URL
-        sync: false
-      - key: NEON_REALTIME_SECRET
-        sync: false
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
-      - key: AWS_ENDPOINT_URL_S3
-        sync: false
-      - key: AWS_REGION
-        sync: false
       - key: TRUST_PROXY
         value: "true"
       - key: SEED_DEMO_DATA

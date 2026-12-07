@@ -42,24 +42,9 @@ Create a free Neon project, then copy both connection strings from **Connect →
 Connection string** (pooled and direct) into Render's `DATABASE_URL` and
 `DATABASE_URL_UNPOOLED`.
 
-### Neon services declared in `neon.ts`
-
-`neon.ts` is the branch policy applied by `neon deploy`. It declares:
-
-| Service | What was provisioned |
-|---|---|
-| Postgres | The `production` branch database (the app's only datastore today) |
-| Neon Auth | Managed Better Auth at `NEON_AUTH_BASE_URL` with JWKS at `NEON_AUTH_JWKS_URL` |
-| Functions | `hello` function at `https://<branch>-hello.<suffix>/` |
-| Object Storage | Private buckets `assets` and `uploads` |
-| AI Gateway | Branch-scoped endpoint and credential (needs credits to serve models) |
-| Realtime | `NEON_REALTIME_URL` and `NEON_REALTIME_SECRET` |
-
-`neon deploy` writes these values into `.env`. The app currently uses only
-Postgres; the other variables are declared in `render.yaml` so they are present
-in the deployed runtime and ready to wire in without another provisioning step.
-Neon Auth is **not** used for sign-in — MechNow keeps its own phone/OTP, Google
-and session system; enabling it does not change the app's auth flow.
+Neon is used only for PostgreSQL. This repository does not provision Neon Auth,
+Functions, Object Storage, the AI Gateway, or Realtime; the app's existing
+authentication, API, and integrations continue to run through the Node service.
 
 ## Deploy on Render
 
@@ -166,8 +151,7 @@ These fail loudly rather than pretending to work:
    `address`), or add a separate production-safe demo flag if you need a
    showcase.
 4. **Avatars in Postgres.** Profile photos are stored as data URLs in
-   `users.avatar_data_url`. Neon's free tier includes 1 GB of storage; move
-   large uploads to object storage if avatars grow.
+   `users.avatar_data_url`, so large uploads increase database storage use.
 
 ## Backups
 
@@ -203,23 +187,6 @@ npm start
 
 Open `http://127.0.0.1:10000` (or the `PORT` you set). `/api/health` comes from
 the same process, and deep links such as `/app/track/<id>` return the SPA shell.
-
-### Check the Neon services
-
-With the linked branch in `.neon`, these commands verify the provisioned
-services (they do not need app code):
-
-```powershell
-neon config status          # Auth/Realtime enabled, function and buckets listed
-neon neon-auth status       # Auth base URL and JWKS URL
-neon buckets list           # assets + uploads
-neon bucket object list assets/
-```
-
-The `hello` function URL printed by `neon deploy` should return
-`Hello from Neon Functions`. `NEON_AUTH_JWKS_URL` should return a JSON web key
-set. `NEON_AI_GATEWAY_BASE_URL/v1/models` responds with the model catalog but
-models are disabled until AI Gateway credits are purchased.
 
 ## Other hosts
 

@@ -18,8 +18,6 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@neon/config": "^1.14.4",
-    "@neon/env": "^2.1.7",
     "lucide-react": "^1.52.0",
     "mapbox-gl": "^3.34.2",
     "pg": "^8.23.1",
